@@ -59,11 +59,22 @@ SPAM_PATTERNS = [
         r"\bcash\s*app\b",
         r"\bonlyfans\b",
         r"\bcheck\s+my\s+(bio|profile)\s+for\b",
+        r"\blet'?s\s+connect\b",
+        r"#letsconnect\b",
+        r"\blooking\s+to\s+connect\b",
+        r"\bintroduce\s+yourself\s+below\b",
+        r"\bgrow\s+together\b",
+        r"\bdrop\s+your\b",
+        r"\bfollow\s+me\b",
+        r"\bif\s+you(?:'re| are)\s+into\b.{0,60}\bconnect\b",
+        r"\bcomment\s+\S+(?:\s+\S+){0,6}\s+and\s+i(?:'|’)ll\s+dm\b",
     )
 ]
 
 QUESTION_HINTS = re.compile(
-    r"\?|^(who|what|why|how|when|where|anyone|anybody|does|do|is|are|can|could|should)\b",
+    r"\?|"
+    r"\b(anyone else|does anyone|has anyone|is anyone|can anyone|anybody know)\b|"
+    r"\b(what|how|why|who|which) (do|does|did|can|could|should|would) (you|we|i)\b",
     re.I,
 )
 COMPLAINT_HINTS = re.compile(
@@ -104,18 +115,19 @@ def topic_relevance(text: str, topic: str) -> float:
     terms = topic_terms(topic)
     if not terms:
         return 0.0
-    haystack = text.lower()
-    post_tokens = set(tokenize(text))
-    hits = 0.0
+    haystack = normalise_text(text)
+    post_tokens = set(theme_tokens(text))
+    word_hits = 0.0
     for term in terms:
-        if term in post_tokens or term in haystack:
-            hits += 1.0
+        stemmed = stem_plural(term)
+        if stemmed in post_tokens or term in haystack or stemmed in haystack:
+            word_hits += 1.0
         elif any(term in token or token in term for token in post_tokens if len(token) > 3):
-            hits += 0.4
-    phrase = topic.strip().lower()
-    if phrase and phrase in haystack:
-        hits += 1.0
-    return min(hits / max(len(terms), 1), 2.0)
+            word_hits += 0.35
+    phrase = normalise_text(topic)
+    phrase_hit = 1.6 if phrase and phrase in haystack else 0.0
+    word_score = 0.45 * (word_hits / max(len(terms), 1))
+    return min(phrase_hit + word_score, 2.2)
 
 
 def engagement_velocity(post: Post, now: datetime) -> float:
@@ -131,16 +143,58 @@ def engagement_velocity(post: Post, now: datetime) -> float:
     return weighted / hours
 
 
+REACH_CAP_FOLLOWERS = 50_000
+
+DEFAULT_AVOID = [
+    "stolen election",
+    "election fraud",
+    "deep state",
+    "partisan hack",
+    "vaccine injury",
+    "miracle cure",
+    "bleach cure",
+    "you idiot",
+    "you moron",
+    "shut up",
+]
+
+FILLER_THEMES = {
+    "building", "build", "people", "person", "things", "thing", "stuff",
+    "today", "really", "something", "someone", "everyone",
+}
+
+
 def reach_score(followers: int) -> float:
-    return math.log10(max(followers, 1) + 1)
+    capped = min(max(followers, 1), REACH_CAP_FOLLOWERS)
+    return math.log10(capped + 1)
 
 
-def reply_score(post: Post, topic: str, now: datetime) -> float:
+def avoid_penalty(text: str, topic: str, extra: list[str] | None = None) -> float:
+    haystack = text.lower()
+    topic_l = topic.lower()
+    penalty = 0.0
+    for term in list(DEFAULT_AVOID) + list(extra or []):
+        needle = term.strip().lower()
+        if not needle or needle in topic_l:
+            continue
+        if needle in haystack:
+            penalty += 2.4
+    return penalty
+
+
+def reply_score(
+    post: Post,
+    topic: str,
+    now: datetime,
+    avoid: list[str] | None = None,
+) -> float:
     relevance = topic_relevance(post.text, topic)
     velocity = math.log1p(engagement_velocity(post, now))
     reach = reach_score(post.followers)
     question_bonus = 0.25 if is_question(post.text) else 0.0
-    return 3.2 * relevance + 1.6 * velocity + 1.1 * reach + question_bonus
+    traction = 0.35 if post.likes >= 5 else 0.0
+    penalty = avoid_penalty(post.text, topic, avoid)
+    return 3.6 * relevance + 1.8 * velocity + 0.7 * reach + question_bonus + traction - penalty
 
 
 def is_spam(text: str) -> bool:
@@ -216,3 +270,30 @@ def parse_exclude(values: list[str] | None) -> list[str]:
             if cleaned:
                 words.append(cleaned)
     return words
+
+
+def normalise_text(text: str) -> str:
+    return re.sub(r"[-_/]+", " ", text.lower())
+
+
+def stem_plural(token: str) -> str:
+    if len(token) > 4 and token.endswith("ies"):
+        return token[:-3] + "y"
+    if len(token) > 3 and token.endswith("s") and not token.endswith(("ss", "us", "is", "as")):
+        return token[:-1]
+    return token
+
+
+def theme_tokens(text: str) -> list[str]:
+    tokens = []
+    for token in tokenize(normalise_text(text)):
+        stemmed = stem_plural(token)
+        if stemmed in STOPWORDS or stemmed in FILLER_THEMES or token in FILLER_THEMES:
+            continue
+        tokens.append(stemmed)
+    return tokens
+
+
+def format_metric(n: int, singular: str, plural: str) -> str:
+    label = singular if n == 1 else plural
+    return f"{format_count(n)} {label}"

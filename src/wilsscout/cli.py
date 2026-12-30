@@ -52,7 +52,9 @@ def build_parser() -> argparse.ArgumentParser:
     replies.add_argument("--limit", type=int, default=5)
     replies.add_argument("--min-followers", type=int, default=500)
     replies.add_argument("--max-age-hours", type=float, default=24)
+    replies.add_argument("--min-likes", type=int, default=5)
     replies.add_argument("--exclude", action="append", default=[], help="Words to drop")
+    replies.add_argument("--avoid", action="append", default=[], help="Extra phrases to down-rank")
     _add_json(replies)
     replies.set_defaults(func=cmd_replies)
 
@@ -60,6 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_files(ideas)
     ideas.add_argument("--topic", required=True, help="Topic to scan")
     ideas.add_argument("--limit", type=int, default=10)
+    ideas.add_argument("--avoid", action="append", default=[], help="Extra phrases to down-rank")
     _add_json(ideas)
     ideas.set_defaults(func=cmd_ideas)
 
@@ -94,6 +97,8 @@ def cmd_replies(args: argparse.Namespace) -> int:
         exclude=parse_exclude(args.exclude),
         seen=seen_ids(),
         now=now,
+        min_likes=args.min_likes,
+        avoid=parse_exclude(args.avoid),
     )
     heading = f"WilsScout replies · {args.topic}"
     return _emit_posts(picked, raw, now, heading, args.json, mode="replies", topic=args.topic)
@@ -108,6 +113,7 @@ def cmd_ideas(args: argparse.Namespace) -> int:
         limit=max(args.limit, 0),
         seen=seen_ids(),
         now=now,
+        avoid=parse_exclude(args.avoid),
     )
     voice = get_voice()
     heading = f"WilsScout ideas · {args.topic}"

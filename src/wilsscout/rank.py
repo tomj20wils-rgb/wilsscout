@@ -7,13 +7,16 @@ from datetime import datetime
 
 from wilsscout.parse import Post
 from wilsscout.textutil import (
+    FILLER_THEMES,
+    avoid_penalty,
     contains_excluded,
     engagement_velocity,
     is_complaint,
     is_question,
     is_spam,
     reply_score,
-    tokenize,
+    stem_plural,
+    theme_tokens,
     topic_relevance,
     topic_terms,
 )
@@ -39,8 +42,10 @@ def rank_replies(
     exclude: list[str],
     seen: set[str],
     now: datetime,
+    min_likes: int = 5,
+    avoid: list[str] | None = None,
 ) -> list[Post]:
-    scored: list[tuple[float, Post]] = []
+    eligible: list[Post] = []
     for post in posts:
         if skip_common(post, seen):
             continue
@@ -51,8 +56,12 @@ def rank_replies(
             continue
         if contains_excluded(post.text, exclude):
             continue
-        scored.append((reply_score(post, topic, now), post))
+        eligible.append(post)
 
+    liked = [post for post in eligible if post.likes >= min_likes]
+    pool = eligible if min_likes <= 0 or len(liked) < max(limit, 1) else liked
+
+    scored = [(reply_score(post, topic, now, avoid), post) for post in pool]
     scored.sort(key=lambda item: item[0], reverse=True)
     picked: list[Post] = []
     authors: set[str] = set()
@@ -74,6 +83,7 @@ def collect_ideas(
     limit: int,
     seen: set[str],
     now: datetime,
+    avoid: list[str] | None = None,
 ) -> tuple[list[tuple[str, int]], list[Post]]:
     usable: list[Post] = []
     for post in posts:
@@ -81,35 +91,15 @@ def collect_ideas(
             continue
         usable.append(post)
 
-    counts: Counter[str] = Counter()
-    topic_skip = set(topic_terms(topic))
-    for post in usable:
-        weight = 1
-        if is_question(post.text):
-            weight += 2
-        if is_complaint(post.text):
-            weight += 2
-        tokens = tokenize(post.text)
-        for token in tokens:
-            if token in topic_skip:
-                continue
-            counts[token] += weight
-        for left, right in zip(tokens, tokens[1:]):
-            if left in topic_skip and right in topic_skip:
-                continue
-            counts[f"{left} {right}"] += weight
-        for tag in _hashtags(post):
-            if tag not in topic_skip:
-                counts[f"#{tag}"] += weight
-
-    themes = [(term, count) for term, count in counts.most_common(40) if count >= 2][:12]
+    themes = extract_themes(usable, topic)
 
     def idea_key(post: Post) -> tuple:
         relevance = topic_relevance(post.text, topic) if topic else 0.0
         favour = (2 if is_question(post.text) else 0) + (2 if is_complaint(post.text) else 0)
         recency = -(post.age_hours(now) or 999)
         heat = engagement_velocity(post, now)
-        return (favour, relevance, heat, recency)
+        penalty = avoid_penalty(post.text, topic, avoid)
+        return (favour, relevance - penalty, heat, recency)
 
     ranked = sorted(usable, key=idea_key, reverse=True)
     representatives: list[Post] = []
@@ -199,5 +189,74 @@ def _hashtags(post: Post) -> list[str]:
     entities = post.entities or {}
     for item in entities.get("hashtags") or []:
         if isinstance(item, dict) and item.get("tag"):
-            tags.append(str(item["tag"]).lower())
+            tags.append(stem_plural(str(item["tag"]).lower().replace("-", "")))
     return tags
+
+
+def extract_themes(posts: list[Post], topic: str) -> list[tuple[str, int]]:
+    topic_skip = _topic_skip(topic)
+    post_counts: Counter[str] = Counter()
+    authors: dict[str, set[str]] = {}
+
+    for post in posts:
+        seen_in_post: set[str] = set()
+        tokens = [token for token in theme_tokens(post.text) if token not in topic_skip]
+        for token in tokens:
+            seen_in_post.add(token)
+        for left, right in zip(tokens, tokens[1:]):
+            seen_in_post.add(f"{left} {right}")
+        for tag in _hashtags(post):
+            if tag and tag not in topic_skip and tag not in FILLER_THEMES:
+                seen_in_post.add(f"#{tag}")
+        author_key = post.author_id or post.username.lower()
+        for term in seen_in_post:
+            if _is_topic_fragment(term, topic_skip):
+                continue
+            post_counts[term] += 1
+            authors.setdefault(term, set()).add(author_key)
+
+    merged = _merge_overlapping(post_counts, authors)
+    ranked = [
+        (term, count)
+        for term, count in merged.most_common()
+        if count >= 2 and len(authors.get(term, set())) >= 2
+    ]
+    return ranked[:12]
+
+
+def _topic_skip(topic: str) -> set[str]:
+    terms = {stem_plural(term) for term in topic_terms(topic)}
+    phrase = " ".join(theme_tokens(topic))
+    if phrase:
+        terms.add(phrase)
+    return {term for term in terms if term}
+
+
+def _is_topic_fragment(term: str, topic_skip: set[str]) -> bool:
+    cleaned = term.lstrip("#")
+    if cleaned in topic_skip:
+        return True
+    parts = cleaned.split()
+    return bool(parts) and all(part in topic_skip for part in parts)
+
+
+def _merge_overlapping(
+    counts: Counter[str], authors: dict[str, set[str]]
+) -> Counter[str]:
+    merged = Counter(counts)
+    bigrams = [term for term in counts if " " in term and not term.startswith("#")]
+    for bigram in bigrams:
+        left, right = bigram.split(" ", 1)
+        bigram_authors = authors.get(bigram, set())
+        if len(bigram_authors) < 2:
+            continue
+        for unigram in (left, right):
+            if unigram not in merged:
+                continue
+            uni_authors = authors.get(unigram, set())
+            if uni_authors <= bigram_authors or counts[unigram] <= counts[bigram] + 1:
+                merged.pop(unigram, None)
+                authors.pop(unigram, None)
+    return merged
+
+

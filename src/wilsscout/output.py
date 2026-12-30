@@ -7,7 +7,14 @@ from datetime import datetime
 from typing import Any
 
 from wilsscout.parse import Post
-from wilsscout.textutil import cap_text, format_age, format_count, is_complaint, is_question
+from wilsscout.textutil import (
+    cap_text,
+    format_age,
+    format_count,
+    format_metric,
+    is_complaint,
+    is_question,
+)
 
 try:
     import tiktoken
@@ -55,8 +62,8 @@ def render_posts(
 def format_post(post: Post, *, now: datetime, index: int | None = None) -> list[str]:
     prefix = f"{index}. " if index is not None else ""
     meta = (
-        f"{prefix}@{post.username} · {format_count(post.followers)} followers · "
-        f"{format_count(post.likes)} likes · {format_count(post.replies)} replies · "
+        f"{prefix}@{post.username} · {format_metric(post.followers, 'follower', 'followers')} · "
+        f"{format_metric(post.likes, 'like', 'likes')} · {format_metric(post.replies, 'reply', 'replies')} · "
         f"{format_age(post.age_hours(now))}"
     )
     flags = []
