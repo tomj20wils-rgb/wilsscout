@@ -7,14 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from wilsscout.parse import Post
-from wilsscout.textutil import (
-    cap_text,
-    format_age,
-    format_count,
-    format_metric,
-    is_complaint,
-    is_question,
-)
+from wilsscout.textutil import cap_text, format_age, format_metric
 
 try:
     import tiktoken
@@ -45,6 +38,7 @@ def render_posts(
     heading: str,
     voice: str = "",
     extra_lines: list[str] | None = None,
+    text_limit: int = 400,
 ) -> str:
     lines: list[str] = [heading]
     if voice:
@@ -55,47 +49,27 @@ def render_posts(
         lines.append("No matching posts.")
     for index, post in enumerate(posts, start=1):
         lines.append("")
-        lines.extend(format_post(post, now=now, index=index))
+        lines.extend(format_post(post, now=now, index=index, text_limit=text_limit))
     return "\n".join(lines).rstrip() + "\n"
 
 
-def format_post(post: Post, *, now: datetime, index: int | None = None) -> list[str]:
+def format_post(
+    post: Post,
+    *,
+    now: datetime,
+    index: int | None = None,
+    text_limit: int = 400,
+) -> list[str]:
     prefix = f"{index}. " if index is not None else ""
     meta = (
         f"{prefix}@{post.username} · {format_metric(post.followers, 'follower', 'followers')} · "
         f"{format_metric(post.likes, 'like', 'likes')} · {format_metric(post.replies, 'reply', 'replies')} · "
         f"{format_age(post.age_hours(now))}"
     )
-    flags = []
-    if is_question(post.text):
-        flags.append("question")
-    if is_complaint(post.text):
-        flags.append("complaint")
-    if flags:
-        meta += " · " + ", ".join(flags)
-    return [meta, cap_text(post.text), post.url]
+    return [meta, cap_text(post.text, text_limit), post.url]
 
 
-def render_ideas(
-    themes: list[tuple[str, int]],
-    posts: list[Post],
-    *,
-    now: datetime,
-    heading: str,
-    voice: str = "",
-) -> str:
-    extra = ["Themes:"]
-    if themes:
-        extra.extend(f"  {term} ({count})" for term, count in themes)
-    else:
-        extra.append("  (none stood out)")
-    extra.append("")
-    extra.append("Representative posts:")
-    body = render_posts(posts, now=now, heading=heading, voice=voice, extra_lines=extra)
-    return body
-
-
-def post_to_dict(post: Post, now: datetime) -> dict[str, Any]:
+def post_to_dict(post: Post, now: datetime, text_limit: int = 400) -> dict[str, Any]:
     return {
         "id": post.id,
         "author": post.username,
@@ -108,11 +82,9 @@ def post_to_dict(post: Post, now: datetime) -> dict[str, Any]:
         "bookmarks": post.bookmarks,
         "impressions": post.impressions,
         "age_hours": None if post.age_hours(now) is None else round(post.age_hours(now) or 0, 2),
-        "text": cap_text(post.text),
+        "text": cap_text(post.text, text_limit),
         "url": post.url,
         "created_at": post.created_at.isoformat() if post.created_at else None,
-        "question": is_question(post.text),
-        "complaint": is_complaint(post.text),
     }
 
 

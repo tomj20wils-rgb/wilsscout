@@ -10,7 +10,6 @@ from pathlib import Path
 from wilsscout import __version__
 from wilsscout.output import (
     post_to_dict,
-    render_ideas,
     render_json,
     render_posts,
     stats_line,
@@ -49,20 +48,21 @@ def build_parser() -> argparse.ArgumentParser:
     replies = sub.add_parser("replies", help="Rank posts worth replying to")
     _add_files(replies)
     replies.add_argument("--topic", required=True, help="Topic to rank against")
-    replies.add_argument("--limit", type=int, default=5)
+    replies.add_argument("--limit", type=int, default=10)
     replies.add_argument("--min-followers", type=int, default=500)
     replies.add_argument("--max-age-hours", type=float, default=24)
     replies.add_argument("--min-likes", type=int, default=5)
     replies.add_argument("--exclude", action="append", default=[], help="Words to drop")
-    replies.add_argument("--avoid", action="append", default=[], help="Extra phrases to down-rank")
+    replies.add_argument("--avoid", action="append", default=[], help="Phrases to down-rank")
     _add_json(replies)
     replies.set_defaults(func=cmd_replies)
 
     ideas = sub.add_parser("ideas", help="Surface themes and representative posts")
     _add_files(ideas)
     ideas.add_argument("--topic", required=True, help="Topic to scan")
-    ideas.add_argument("--limit", type=int, default=10)
-    ideas.add_argument("--avoid", action="append", default=[], help="Extra phrases to down-rank")
+    ideas.add_argument("--limit", type=int, default=15)
+    ideas.add_argument("--exclude", action="append", default=[], help="Words to drop")
+    ideas.add_argument("--avoid", action="append", default=[], help="Phrases to down-rank")
     _add_json(ideas)
     ideas.set_defaults(func=cmd_ideas)
 
@@ -88,7 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
 def cmd_replies(args: argparse.Namespace) -> int:
     posts, raw = _load(args.files)
     now = utcnow()
-    picked = rank_replies(
+    picked, matched = rank_replies(
         posts,
         topic=args.topic,
         limit=max(args.limit, 0),
@@ -101,36 +101,38 @@ def cmd_replies(args: argparse.Namespace) -> int:
         avoid=parse_exclude(args.avoid),
     )
     heading = f"WilsScout replies · {args.topic}"
-    return _emit_posts(picked, raw, now, heading, args.json, mode="replies", topic=args.topic)
+    extra = [f"Matched: {matched} of {len(posts)}"]
+    return _emit_posts(
+        picked, raw, now, heading, args.json, extra=extra, mode="replies", topic=args.topic, matched=matched
+    )
 
 
 def cmd_ideas(args: argparse.Namespace) -> int:
     posts, raw = _load(args.files)
     now = utcnow()
-    themes, picked = collect_ideas(
+    picked, matched = collect_ideas(
         posts,
         topic=args.topic,
         limit=max(args.limit, 0),
         seen=seen_ids(),
         now=now,
+        exclude=parse_exclude(args.exclude),
         avoid=parse_exclude(args.avoid),
     )
-    voice = get_voice()
     heading = f"WilsScout ideas · {args.topic}"
-    if args.json:
-        payload = {
-            "mode": "ideas",
-            "topic": args.topic,
-            "voice": voice,
-            "themes": [{"term": term, "count": count} for term, count in themes],
-            "posts": [post_to_dict(post, now) for post in picked],
-        }
-        sys.stdout.write(render_json(payload, raw))
-        return 0
-    shortlist = render_ideas(themes, picked, now=now, heading=heading, voice=voice)
-    sys.stdout.write(shortlist)
-    sys.stdout.write("\n" + stats_line(raw, shortlist) + "\n")
-    return 0
+    extra = [f"Matched: {matched} of {len(posts)}"]
+    return _emit_posts(
+        picked,
+        raw,
+        now,
+        heading,
+        args.json,
+        extra=extra,
+        text_limit=280,
+        mode="ideas",
+        topic=args.topic,
+        matched=matched,
+    )
 
 
 def cmd_inbox(args: argparse.Namespace) -> int:
@@ -178,6 +180,8 @@ def _emit_posts(
     now: datetime,
     heading: str,
     as_json: bool,
+    extra: list[str] | None = None,
+    text_limit: int = 400,
     **meta,
 ) -> int:
     voice = get_voice()
@@ -185,11 +189,13 @@ def _emit_posts(
         payload = {
             **meta,
             "voice": voice,
-            "posts": [post_to_dict(post, now) for post in posts],
+            "posts": [post_to_dict(post, now, text_limit=text_limit) for post in posts],
         }
         sys.stdout.write(render_json(payload, raw))
         return 0
-    shortlist = render_posts(posts, now=now, heading=heading, voice=voice)
+    shortlist = render_posts(
+        posts, now=now, heading=heading, voice=voice, extra_lines=extra, text_limit=text_limit
+    )
     sys.stdout.write(shortlist)
     sys.stdout.write("\n" + stats_line(raw, shortlist) + "\n")
     return 0

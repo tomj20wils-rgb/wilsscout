@@ -16,34 +16,29 @@ def _ideas_file(tmp_path):
     ]
     tweets = [
         tweet("601", "u1", "Why is export still broken in every notes app?", likes=20, replies=8),
-        tweet("602", "u2", "Export is broken for me too. Wish markdown just worked.", likes=14, replies=5),
+        tweet("602", "u2", "This notes app still cannot export markdown.", likes=14, replies=5),
         tweet("603", "u3", "Anyone solved offline search in a notes app?", likes=11, replies=6),
-        tweet("604", "u4", "Offline search keeps missing titles. Annoying bug.", likes=9, replies=3),
-        tweet("605", "u5", "Shipped a tiny notes theme pack today.", likes=7, replies=1),
-        tweet(
-            "606",
-            "u1",
-            "Giveaway time: RT to win a notebook.",
-            likes=80,
-            replies=30,
-        ),
+        tweet("604", "u4", "Notes app search keeps missing titles. Annoying bug.", likes=9, replies=3),
+        tweet("605", "u5", "Shipped a tiny notes app theme pack today.", likes=7, replies=1),
+        tweet("606", "u1", "Giveaway time: RT to win a notebook.", likes=80, replies=30),
+        tweet("607", "u5", "Bank hack headline with no mention of the topic.", likes=90, replies=20),
     ]
     return dump_search(tmp_path / "ideas.json", tweets, users)
 
 
-def test_ideas_themes_favour_questions_and_complaints(tmp_path, store_home, frozen_now):
+def test_ideas_returns_topic_matched_candidates(tmp_path, store_home, frozen_now):
     path = _ideas_file(tmp_path)
     posts, _ = load_files([path])
-    themes, picked = collect_ideas(
+    picked, matched = collect_ideas(
         posts, topic="notes app", limit=4, seen=set(), now=NOW
     )
-    terms = [term for term, _ in themes]
-    assert any("export" in term or "broken" in term or "offline" in term for term in terms)
-    counts = dict(themes)
-    assert max(counts.values()) >= 2
     texts = " ".join(post.text.lower() for post in picked)
+    authors = [post.author_id for post in picked]
+    assert matched == 5
     assert "giveaway" not in texts
-    assert any("?" in post.text or "broken" in post.text.lower() for post in picked[:2])
+    assert "bank hack" not in texts
+    assert len(authors) == len(set(authors))
+    assert all("notes" in post.text.lower() and "app" in post.text.lower() for post in picked)
 
 
 def test_ideas_cli_output(tmp_path, store_home, frozen_now, capsys):
@@ -52,7 +47,10 @@ def test_ideas_cli_output(tmp_path, store_home, frozen_now, capsys):
     assert code == 0
     out = capsys.readouterr().out
     assert "WilsScout ideas" in out
-    assert "Themes:" in out
-    assert "Representative posts:" in out
+    assert "Matched: 5 of 7" in out
+    assert "Themes:" not in out
+    assert "question" not in out
+    assert "complaint" not in out
     assert "Raw:" in out
     assert "Giveaway" not in out
+    assert "Bank hack" not in out

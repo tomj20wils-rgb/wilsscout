@@ -118,7 +118,7 @@ def _corpus(tmp_path):
 def test_replies_rank_filters_and_one_per_author(tmp_path, store_home, frozen_now):
     path = _corpus(tmp_path)
     posts, _ = load_files([path])
-    picked = rank_replies(
+    picked, matched = rank_replies(
         posts,
         topic="local-first notes",
         limit=5,
@@ -130,15 +130,18 @@ def test_replies_rank_filters_and_one_per_author(tmp_path, store_home, frozen_no
     )
     ids = [post.id for post in picked]
     authors = [post.author_id for post in picked]
+    assert matched >= 4
+    assert "504" not in ids  # notes apps, but not the topic phrase or all words
     assert "505" not in ids  # giveaway
     assert "506" not in ids  # follow-for-follow
     assert "507" not in ids  # min followers
     assert "508" not in ids  # too old
     assert "509" not in ids  # engagement bait
+    assert "510" not in ids  # off-topic mutex joke
     assert "511" not in ids  # airdrop spam
     assert len(authors) == len(set(authors))
     assert ids.count("501") + ids.count("502") == 1
-    assert picked[0].id in {"501", "504", "503"}
+    assert picked[0].id in {"501", "503"}
 
 
 def test_replies_cli_exclude_and_token_line(tmp_path, store_home, frozen_now, capsys):

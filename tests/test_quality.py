@@ -4,8 +4,8 @@ from tests.conftest import NOW, dump_search, tweet, user
 from wilsscout.cli import main
 from wilsscout.output import format_post
 from wilsscout.parse import load_files
-from wilsscout.rank import collect_ideas, extract_themes, rank_replies
-from wilsscout.textutil import is_question, is_spam, reach_score, topic_relevance
+from wilsscout.rank import collect_ideas, rank_replies
+from wilsscout.textutil import is_spam, matches_topic, reach_score, topic_relevance
 
 
 def test_networking_bait_is_spam():
@@ -38,7 +38,7 @@ def test_replies_and_ideas_drop_networking_bait(tmp_path, store_home, frozen_now
     ]
     path = dump_search(tmp_path / "bait.json", tweets, users)
     posts, _ = load_files([path])
-    picked = rank_replies(
+    picked, _ = rank_replies(
         posts,
         topic="local-first notes",
         limit=5,
@@ -50,37 +50,53 @@ def test_replies_and_ideas_drop_networking_bait(tmp_path, store_home, frozen_now
         min_likes=5,
     )
     assert "903" not in [post.id for post in picked]
-    _, ideas = collect_ideas(posts, topic="local-first notes", limit=5, seen=set(), now=NOW)
+    ideas, _ = collect_ideas(posts, topic="local-first notes", limit=5, seen=set(), now=NOW)
     assert "903" not in [post.id for post in ideas]
 
 
-def test_themes_normalise_merge_and_need_two_authors(tmp_path):
+def test_topic_match_requires_phrase_or_all_words():
+    assert matches_topic("Trying AI agents on a long task.", "AI agents")
+    assert matches_topic("This AI agent keeps losing context.", "AI agents")
+    assert matches_topic("Local first notes on a train.", "local-first notes")
+    assert matches_topic("A note about agentic workflows today.", "AI agents, agentic workflows")
+    assert not matches_topic("Secret agents of chaos met in the lobby.", "AI agents")
+    assert not matches_topic("Bank hack headline rattles the market.", "AI agents")
+    assert not matches_topic("See https://t.co/abc123 for the filing.", "AI agents")
+
+
+def test_off_topic_posts_are_not_used_as_fallback(tmp_path, store_home, frozen_now, capsys):
     users = [
         user("u1", "nimbus_notes", 2400),
-        user("u2", "kettle_and_code", 1800),
-        user("u3", "pixel_orchard", 9200),
+        user("u2", "headline_harry", 80000),
     ]
-    posts_raw = [
-        tweet("911", "u1", "Open-source agents keep losing context. People are building things."),
-        tweet("912", "u2", "Open source agents need better memory. Agents agents agents."),
-        tweet("913", "u3", "Solo rant about pineapple pizza and AI agents."),
-    ]
-    path = dump_search(tmp_path / "themes.json", posts_raw, users)
+    path = dump_search(
+        tmp_path / "offtopic.json",
+        [
+            tweet("981", "u1", "AI agents still forget the last tool call.", likes=24, replies=5),
+            tweet("982", "u2", "Bank hack headline rattles the market overnight.", likes=400, replies=80),
+        ],
+        users,
+    )
     posts, _ = load_files([path])
-    themes = extract_themes(posts, "AI agents")
-    terms = [term for term, _ in themes]
-    counts = dict(themes)
-    assert "ai" not in terms
-    assert "agent" not in terms
-    assert "ai agent" not in terms
-    assert "building" not in terms
-    assert "people" not in terms
-    assert "things" not in terms
-    assert "open" not in terms
-    assert "source" not in terms
-    assert "open source" in terms
-    assert counts["open source"] == 2
-    assert "pineapple" not in terms
+    picked, matched = rank_replies(
+        posts,
+        topic="AI agents",
+        limit=10,
+        min_followers=500,
+        max_age_hours=24,
+        exclude=[],
+        seen=set(),
+        now=NOW,
+        min_likes=5,
+    )
+    assert matched == 1
+    assert [post.id for post in picked] == ["981"]
+    code = main(["replies", str(path), "--topic", "AI agents"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "Matched: 1 of 2" in out
+    assert "Bank hack" not in out
+    assert "question" not in out
 
 
 def test_min_likes_relaxes_when_too_few_remain(tmp_path):
@@ -98,7 +114,7 @@ def test_min_likes_relaxes_when_too_few_remain(tmp_path):
         users[:2],
     )
     posts, _ = load_files([quiet])
-    relaxed = rank_replies(
+    relaxed, _ = rank_replies(
         posts,
         topic="local-first notes",
         limit=5,
@@ -121,7 +137,7 @@ def test_min_likes_relaxes_when_too_few_remain(tmp_path):
         users,
     )
     posts, _ = load_files([busy])
-    strict = rank_replies(
+    strict, _ = rank_replies(
         posts,
         topic="local-first notes",
         limit=2,
@@ -149,12 +165,12 @@ def test_phrase_relevance_beats_single_word_and_reach_is_capped(tmp_path):
         tmp_path / "phrase.json",
         [
             tweet("941", "u1", "AI agents keep losing context after two tools.", likes=30, replies=8),
-            tweet("942", "u2", "Secret agents of chaos met in the lobby.", likes=30, replies=8),
+            tweet("942", "u2", "The agents shipped a small patch today.", likes=30, replies=8),
         ],
         users,
     )
     posts, _ = load_files([path])
-    picked = rank_replies(
+    picked, matched = rank_replies(
         posts,
         topic="AI agents",
         limit=2,
@@ -165,10 +181,11 @@ def test_phrase_relevance_beats_single_word_and_reach_is_capped(tmp_path):
         now=NOW,
         min_likes=5,
     )
+    assert matched == 1
     assert picked[0].id == "941"
 
 
-def test_avoid_downranks_unless_topic_matches(tmp_path):
+def test_optional_avoid_downranks(tmp_path):
     users = [
         user("u1", "nimbus_notes", 2400),
         user("u2", "kettle_and_code", 1800),
@@ -178,13 +195,13 @@ def test_avoid_downranks_unless_topic_matches(tmp_path):
         tmp_path / "avoid.json",
         [
             tweet("951", "u1", "AI agents still forget the last tool call.", likes=24, replies=5),
-            tweet("952", "u2", "AI agents and that stolen election rant again.", likes=40, replies=9),
+            tweet("952", "u2", "AI agents and that pineapple rant again.", likes=40, replies=9),
             tweet("953", "u3", "AI agents need a quieter eval harness.", likes=22, replies=4),
         ],
         users,
     )
     posts, _ = load_files([path])
-    picked = rank_replies(
+    picked, _ = rank_replies(
         posts,
         topic="AI agents",
         limit=2,
@@ -194,33 +211,16 @@ def test_avoid_downranks_unless_topic_matches(tmp_path):
         seen=set(),
         now=NOW,
         min_likes=5,
+        avoid=["pineapple"],
     )
     assert "952" not in [post.id for post in picked]
 
-    topical = rank_replies(
-        posts,
-        topic="stolen election",
-        limit=3,
-        min_followers=500,
-        max_age_hours=24,
-        exclude=[],
-        seen=set(),
-        now=NOW,
-        min_likes=5,
-    )
-    assert any(post.id == "952" for post in topical)
 
-
-def test_question_tag_and_singular_metrics(tmp_path, frozen_now):
-    assert is_question("Why do notes apps hide export?")
-    assert is_question("Anyone else stuck on local-first sync")
-    assert not is_question("How I shipped a notes app in a weekend")
-    assert not is_question("What a mess this notes app is")
-
+def test_singular_metrics_and_no_question_tag(tmp_path, frozen_now):
     users = [user("u1", "nimbus_notes", 1)]
     path = dump_search(
         tmp_path / "one.json",
-        [tweet("961", "u1", "A quiet local-first notes thought.", likes=1, replies=1)],
+        [tweet("961", "u1", "Why is this notes app export still broken?", likes=1, replies=1)],
         users,
     )
     posts, _ = load_files([path])
@@ -230,6 +230,8 @@ def test_question_tag_and_singular_metrics(tmp_path, frozen_now):
     assert "1 reply" in lines[0]
     assert "1 likes" not in lines[0]
     assert "1 replies" not in lines[0]
+    assert "question" not in lines[0]
+    assert "complaint" not in lines[0]
 
 
 def test_replies_cli_min_likes_flag(tmp_path, store_home, frozen_now, capsys):
